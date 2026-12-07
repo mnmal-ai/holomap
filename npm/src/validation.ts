@@ -18,6 +18,18 @@ export function validateClusterInput(vectors: readonly Float32Array[], params: C
   if (vectors.some((v) => v.length !== nFeatures)) {
     throw new ClustererError('vector dimensions inconsistent');
   }
+  if (nFeatures === 0) throw new ClustererError('zero-dimensional vectors');
+
+  // Both backends turn these into a Rust usize, and they disagree about how:
+  // the wasm glue coerces (-1 becomes 4294967295, 2.7 becomes 2, NaN becomes
+  // 0) while the subprocess fails JSON deserialisation. Reject anything that
+  // is not already a non-negative integer so neither coercion happens.
+  for (const name of ['nComponents', 'nNeighbors', 'minClusterSize'] as const) {
+    const value = params[name];
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new ClustererError(`${name} must be a non-negative integer, got ${value}`);
+    }
+  }
 
   // Mirror of the child process's in-band guard (pipeline.rs): without this,
   // JSON.stringify turns NaN/±Infinity into null and the child answers with a

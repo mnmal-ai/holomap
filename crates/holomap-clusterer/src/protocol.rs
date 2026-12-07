@@ -35,11 +35,8 @@ pub struct Params {
     /// Smallest group HDBSCAN will call a cluster. Also becomes its
     /// `min_samples`, by omission — see the type-level note.
     ///
-    /// The `hdbscan` crate clamps values below 2 up to 2, then panics if the
-    /// row count is under that effective minimum. Callers are expected to
-    /// hold `rows >= max(min_cluster_size, 2)`; the wasm binding and the
-    /// TypeScript client both reject below it rather than let the panic
-    /// surface as an opaque trap.
+    /// Values below 2 are treated as 2. A request with fewer rows than
+    /// `max(min_cluster_size, 2)` is refused with an in-band error.
     pub min_cluster_size: usize,
     /// Seed for every stochastic component. Same input + same seed must
     /// produce byte-identical output (the determinism contract).

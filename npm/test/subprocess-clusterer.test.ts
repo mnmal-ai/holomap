@@ -70,8 +70,6 @@ describe('SubprocessClusterer', () => {
       process.execPath,
       '-e',
       // Reads the request before dying, mirroring the real child's shape.
-      // (Not required for correctness — an immediate-exit child rejects
-      // cleanly too; the write to the dead stdin pipe does not surface.)
       'process.stdin.once("data", () => {' +
         'process.stdout.write("HDBSCAN_WARNING: min_cluster_size (5) cannot be lower than 2. Set to 2.\\n");' +
         'process.stderr.write("thread panicked at core_distances/serial.rs:78: index out of bounds\\n");' +
@@ -80,6 +78,39 @@ describe('SubprocessClusterer', () => {
     await expect(
       clusterer.cluster(blobs(), { nComponents: 0, nNeighbors: 15, minClusterSize: 5, seed: 42 })
     ).rejects.toThrow(/clusterer exited 101.*core_distances/s);
+  });
+
+  // A child that exits without reading leaves the request half-written. Once
+  // the request is larger than the pipe buffer that write fails with EPIPE,
+  // which must reject the call and not surface as an uncaught exception.
+  it('rejects when the child exits without reading a large request', async () => {
+    const clusterer = new SubprocessClusterer([process.execPath, '-e', 'process.exit(0)']);
+    const large = Array.from({ length: 4000 }, (_, i) =>
+      Float32Array.from({ length: 256 }, (_, j) => Math.sin(i * 31 + j))
+    );
+    await expect(
+      clusterer.cluster(large, { nComponents: 0, nNeighbors: 15, minClusterSize: 5, seed: 42 })
+    ).rejects.toThrow(/clusterer produced no output/);
+  });
+
+  it.each(['not json', '{"protocol_version":1}'])('reports malformed output %p as a ClustererError', async (line) => {
+    const clusterer = new SubprocessClusterer([
+      process.execPath,
+      '-e',
+      `process.stdin.resume(); process.stdin.on("end", () => console.log(${JSON.stringify(line)}));`
+    ]);
+    await expect(
+      clusterer.cluster(blobs(), { nComponents: 0, nNeighbors: 15, minClusterSize: 5, seed: 42 })
+    ).rejects.toThrow(/malformed output/);
+  });
+
+  // The Rust pipeline refuses these in band, so the child must answer with
+  // an error and exit 0 where it used to abort on allocation.
+  it('reports nComponents above the input width as an in-band error', async () => {
+    const clusterer = new SubprocessClusterer([BIN]);
+    await expect(
+      clusterer.cluster(blobs(), { nComponents: 9, nNeighbors: 15, minClusterSize: 5, seed: 42 })
+    ).rejects.toThrow(/n_components 9 exceeds the input width 8/);
   });
 
   // POSIX-only by premise, not by convenience: Windows has no signals, and

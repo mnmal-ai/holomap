@@ -181,3 +181,48 @@ fn pipeline_rejects_non_finite_input_without_panicking() {
         assert!(resp.error.unwrap().contains("non-finite"));
     }
 }
+
+fn request(vectors: Vec<Vec<f32>>, n_components: usize, min_cluster_size: usize) -> Request {
+    Request {
+        protocol_version: PROTOCOL_VERSION,
+        vectors,
+        params: Params {
+            n_components,
+            n_neighbors: 2,
+            min_cluster_size,
+            seed: 1,
+        },
+    }
+}
+
+#[test]
+fn pipeline_rejects_fewer_rows_than_min_cluster_size() {
+    for (rows, min_cluster_size) in [(3, 5), (1, 0), (1, 1)] {
+        let resp = holomap_clusterer::pipeline::run_pipeline(&request(
+            vec![vec![1.0, 0.5]; rows],
+            0,
+            min_cluster_size,
+        ));
+        let error = resp.error.expect("in-band error");
+        assert!(error.contains("too few rows"), "{error}");
+    }
+}
+
+#[test]
+fn pipeline_rejects_n_components_above_input_width() {
+    let resp = holomap_clusterer::pipeline::run_pipeline(&request(blobs(), u32::MAX as usize, 5));
+    let error = resp.error.expect("in-band error");
+    assert!(error.contains("n_components"), "{error}");
+}
+
+#[test]
+fn pipeline_rejects_rows_whose_norm_overflows() {
+    let mut vectors = blobs();
+    vectors[7] = vec![1e30; vectors[0].len()];
+    for n_components in [0, 2] {
+        let resp =
+            holomap_clusterer::pipeline::run_pipeline(&request(vectors.clone(), n_components, 5));
+        let error = resp.error.expect("in-band error");
+        assert!(error.contains("row 7"), "{error}");
+    }
+}

@@ -1,6 +1,26 @@
 import { spawn } from 'node:child_process';
+import { Readable, pipeline } from 'node:stream';
 import { type ClusterParams, type ClusterResult, ClustererError, type Clusterer, type ProtocolResponse, PROTOCOL_VERSION } from './types.js';
 import { validateClusterInput } from './validation.js';
+
+/**
+ * The request line, one row per chunk. Built as a stream because the whole
+ * line as one string passes V8's maximum string length at roughly 27 million
+ * values (about 26,000 rows of 1024 dimensions).
+ */
+function* requestChunks(vectors: readonly Float32Array[], params: ClusterParams): Generator<string> {
+  const wireParams = JSON.stringify({
+    n_components: params.nComponents,
+    n_neighbors: params.nNeighbors,
+    min_cluster_size: params.minClusterSize,
+    seed: params.seed
+  });
+  yield `{"protocol_version":${PROTOCOL_VERSION},"params":${wireParams},"vectors":[`;
+  for (let i = 0; i < vectors.length; i++) {
+    yield `${i === 0 ? '' : ','}${JSON.stringify(Array.from(vectors[i]!))}`;
+  }
+  yield ']}\n';
+}
 
 export class SubprocessClusterer implements Clusterer {
   readonly #argv: readonly string[];
@@ -20,17 +40,6 @@ export class SubprocessClusterer implements Clusterer {
     // those paths costs a process spawn and produces a different message
     // than the wasm backend gives for the identical input.
     validateClusterInput(vectors, params);
-
-    const request = JSON.stringify({
-      protocol_version: PROTOCOL_VERSION,
-      vectors: vectors.map((v) => [...v]),
-      params: {
-        n_components: params.nComponents,
-        n_neighbors: params.nNeighbors,
-        min_cluster_size: params.minClusterSize,
-        seed: params.seed
-      }
-    });
 
     const [cmd, ...args] = this.#argv as [string, ...string[]];
     const stdout = await new Promise<string>((resolve, reject) => {
@@ -78,17 +87,28 @@ export class SubprocessClusterer implements Clusterer {
         }
         settle(() => resolve(out));
       });
-      child.stdin.write(`${request}\n`);
-      child.stdin.end();
+      // A write error here (EPIPE) means the child stopped reading before
+      // the request was fully sent. It is swallowed on purpose: unhandled, it
+      // is an uncaught exception in the host process, and the `close` handler
+      // above already reports how the child ended.
+      pipeline(Readable.from(requestChunks(vectors, params)), child.stdin, () => {});
     });
 
     const lastLine = stdout.trim().split('\n').at(-1);
     if (lastLine === undefined || lastLine.length === 0) {
       throw new ClustererError('clusterer produced no output');
     }
-    const response = JSON.parse(lastLine) as ProtocolResponse;
+    let response: ProtocolResponse;
+    try {
+      response = JSON.parse(lastLine) as ProtocolResponse;
+    } catch {
+      throw new ClustererError(`clusterer produced malformed output: ${lastLine.slice(0, 200)}`);
+    }
     if (response.error !== undefined && response.error !== null) {
       throw new ClustererError(response.error);
+    }
+    if (!Array.isArray(response.assignments)) {
+      throw new ClustererError(`clusterer produced malformed output: ${lastLine.slice(0, 200)}`);
     }
     if (response.assignments.length !== vectors.length) {
       throw new ClustererError(

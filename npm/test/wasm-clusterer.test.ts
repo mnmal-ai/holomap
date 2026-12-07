@@ -46,6 +46,28 @@ describe('WasmClusterer', () => {
     ).rejects.toThrow(/seed must be/);
   });
 
+  it.each([
+    ['nComponents', -1],
+    ['nComponents', 2.7],
+    ['nNeighbors', Number.NaN],
+    ['minClusterSize', -3]
+  ])('rejects %s %p rather than coercing it', async (name, value) => {
+    await expect(
+      new WasmClusterer().cluster(blobs(), { ...PARAMS, [name]: value })
+    ).rejects.toThrow(new RegExp(`${name} must be a non-negative integer`));
+  });
+
+  it('rejects zero-dimensional vectors', async () => {
+    const empty = Array.from({ length: 6 }, () => new Float32Array(0));
+    await expect(new WasmClusterer().cluster(empty, PARAMS)).rejects.toThrow(/zero-dimensional/);
+  });
+
+  it('reports nComponents above the input width with the Rust message', async () => {
+    await expect(
+      new WasmClusterer().cluster(blobs(), { ...PARAMS, nComponents: 9 })
+    ).rejects.toThrow(/n_components 9 exceeds the input width 8/);
+  });
+
   it('throws ClustererError above WASM_MAX_ROWS', async () => {
     const many = Array.from({ length: WASM_MAX_ROWS + 1 }, () => new Float32Array(2));
     await expect(new WasmClusterer().cluster(many, PARAMS)).rejects.toThrow(/MAX_ROWS/);
