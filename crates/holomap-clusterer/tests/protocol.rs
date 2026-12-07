@@ -216,13 +216,30 @@ fn pipeline_rejects_n_components_above_input_width() {
 }
 
 #[test]
-fn pipeline_rejects_rows_whose_norm_overflows() {
+fn pipeline_rejects_rows_whose_norm_overflows_or_underflows() {
+    for (value, expected) in [(1e30, "row 7 is too large"), (1e-30, "row 7 is too small")] {
+        let mut vectors = blobs();
+        vectors[7] = vec![value; vectors[0].len()];
+        for n_components in [0, 2] {
+            let resp = holomap_clusterer::pipeline::run_pipeline(&request(
+                vectors.clone(),
+                n_components,
+                5,
+            ));
+            let error = resp.error.expect("in-band error");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+}
+
+#[test]
+fn pipeline_accepts_a_true_zero_row() {
     let mut vectors = blobs();
-    vectors[7] = vec![1e30; vectors[0].len()];
+    vectors[7] = vec![0.0; vectors[0].len()];
     for n_components in [0, 2] {
         let resp =
             holomap_clusterer::pipeline::run_pipeline(&request(vectors.clone(), n_components, 5));
-        let error = resp.error.expect("in-band error");
-        assert!(error.contains("row 7"), "{error}");
+        assert_eq!(resp.error, None);
+        assert_eq!(resp.assignments.len(), vectors.len());
     }
 }
