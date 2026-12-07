@@ -126,7 +126,8 @@ describe('backend rejection parity', () => {
     ['seed NaN', [new Float32Array(8)], { ...PARAMS, seed: Number.NaN }],
     ['seed negative', [new Float32Array(8)], { ...PARAMS, seed: -1 }],
     ['seed non-integer', [new Float32Array(8)], { ...PARAMS, seed: 1.5 }],
-    ['seed above Number.MAX_SAFE_INTEGER', [new Float32Array(8)], { ...PARAMS, seed: 2 ** 53 }]
+    ['seed above Number.MAX_SAFE_INTEGER', [new Float32Array(8)], { ...PARAMS, seed: 2 ** 53 }],
+    ['non-finite value', [new Float32Array([1, Number.NaN]), new Float32Array([2, 3])], PARAMS],
   ];
 
   it.each(cases)('%s: both backends reject with the same message', async (_name, vectors, params) => {

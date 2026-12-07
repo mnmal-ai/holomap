@@ -19,6 +19,22 @@ export function validateClusterInput(vectors: readonly Float32Array[], params: C
     throw new ClustererError('vector dimensions inconsistent');
   }
 
+  // Mirror of the child process's in-band guard (pipeline.rs): without this,
+  // JSON.stringify turns NaN/±Infinity into null and the child answers with a
+  // serde deserialisation error instead — same input, different message by
+  // backend. Find the first non-finite value and report it with the exact
+  // text the wasm path produces.
+  for (let row = 0; row < vectors.length; row++) {
+    const vec = vectors[row]!;
+    for (let col = 0; col < vec.length; col++) {
+      if (!Number.isFinite(vec[col]!)) {
+        throw new ClustererError(
+          `input contains a non-finite value at row ${row}, column ${col}`
+        );
+      }
+    }
+  }
+
   // Every backend eventually turns this into a fixed-width integer (the wasm
   // binding casts to u64 in Rust; the subprocess protocol deserialises into
   // a u64 field). That cast/deserialisation saturates or fails in ways that
