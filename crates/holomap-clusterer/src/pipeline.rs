@@ -10,13 +10,13 @@
 //! from creeping in via parallel MST construction.  Returns `Vec<i32>` with -1
 //! for noise; no membership-probability API is exposed by this crate.
 //!
-//! ## Reduction: `holomap` — seedable deterministic UMAP (git → crates.io on publish)
+//! ## Reduction: `holomap` — seedable deterministic UMAP
 //!
 //! Replaces the PCA (nalgebra SVD) stage that was the only viable Rust
 //! reduction in Phase-0: PCA is a linear transform and cannot preserve the
 //! local neighbourhood density of 1024-d cosine-normalised text embeddings.
 //!
-//! holomap (rev 71810a1) is the project's own seedable UMAP-class Rust crate.
+//! holomap is the project's own seedable UMAP-class Rust crate.
 //! A standalone Python gate — which reduces with holomap but clusters with sklearn's
 //! HDBSCAN, a different clusterer from the one this crate uses — produced 36
 //! clusters / 27.2% noise / 7-8 coherent qualitative samples / byte-identical
@@ -65,8 +65,9 @@ use holomap::{Holomap, Metric};
 /// reduction → HDBSCAN.
 ///
 /// Never panics and never aborts on bad input. Every failure — an unsupported
-/// protocol version, empty input, ragged or zero-width vectors, a reduction
-/// or clustering error — comes back as a [`Response`] with `error` set and
+/// protocol version, empty input, ragged or zero-width vectors, fewer rows
+/// than `max(min_cluster_size, 2)`, `n_components` above the input width, a
+/// reduction or clustering error — comes back as a [`Response`] with `error` set and
 /// `assignments` empty. That is deliberate: the binary wrapping this is a
 /// long-lived per-line server, and one malformed request must not take down
 /// the batch behind it.
@@ -109,6 +110,39 @@ pub fn run_pipeline(req: &Request) -> Response {
         ));
     }
 
+    // hdbscan clamps min_cluster_size below 2 up to 2 (announcing it with a
+    // println! that would corrupt the JSON-lines stdout), then indexes out of
+    // bounds when there are fewer rows than that. Clamp here so it never
+    // prints, and reject the short input in band.
+    let min_cluster_size = req.params.min_cluster_size.max(2);
+    if req.vectors.len() < min_cluster_size {
+        return error_response(format!(
+            "too few rows: got {}, need at least {min_cluster_size} for min_cluster_size {}",
+            req.vectors.len(),
+            req.params.min_cluster_size
+        ));
+    }
+    // holomap allocates rows * n_components up front, so an oversized value
+    // aborts the process on allocation failure instead of returning an error.
+    if req.params.n_components > dim {
+        return error_response(format!(
+            "n_components {} exceeds the input width {dim}",
+            req.params.n_components
+        ));
+    }
+    // The norm is accumulated in f32 (changing that would move results, see
+    // the stability note), so large finite values overflow it to infinity and
+    // the row would silently normalise to all zeros.
+    if let Some(row) = req
+        .vectors
+        .iter()
+        .position(|v| v.iter().map(|x| x * x).sum::<f32>().is_infinite())
+    {
+        return error_response(format!(
+            "row {row} is too large to normalise: its squared norm overflows f32"
+        ));
+    }
+
     // Step 1 — L2-normalise. hdbscan's API takes &[Vec<T>], so the two
     // paths differ in representation:
     // - no reduction (n_components == 0): normalise straight into rows —
@@ -139,18 +173,14 @@ pub fn run_pipeline(req: &Request) -> Response {
         }
     };
 
-    // Step 3 — HDBSCAN (serial, no rayon, fully deterministic).
+    // Step 2 — HDBSCAN (serial, no rayon, fully deterministic).
     // min_samples is intentionally NOT set — the `hdbscan` crate defaults it to
     // min_cluster_size, which matches sklearn's `HDBSCAN(min_cluster_size=5)`
     // default (min_samples=None → min_cluster_size).  Setting it to n_neighbors
     // (15) degrades cluster count drastically (8 vs 36 on the reference corpus).
-    // NOTE this also applies to the n_components=0 direct-HDBSCAN path (used by
-    // dynamics split detection): the previous min_samples=n_neighbors wiring was
-    // the cross-binding INCONSISTENCY — clusterer.py never set min_samples, so
-    // sklearn already defaulted it to min_cluster_size there.  Leaving it unset
-    // here makes both bindings agree; the change is deliberate.
+    // The same default applies on the n_components == 0 direct path.
     let hp = HdbscanHyperParams::builder()
-        .min_cluster_size(req.params.min_cluster_size)
+        .min_cluster_size(min_cluster_size)
         .dist_metric(DistanceMetric::Euclidean)
         .build();
 
@@ -169,8 +199,8 @@ pub fn run_pipeline(req: &Request) -> Response {
 }
 
 /// L2-normalise every vector → `Vec<Vec<f32>>` (per-row). Zero vectors are
-/// left as-is (all-zeros — they will be noise outliers in HDBSCAN, which is
-/// appropriate).
+/// left as-is (all-zeros). Nothing makes them noise: they are labelled like
+/// any other row, and enough of them form a cluster of their own.
 fn l2_normalise(vecs: &[Vec<f32>]) -> Vec<Vec<f32>> {
     vecs.iter()
         .map(|v| {
