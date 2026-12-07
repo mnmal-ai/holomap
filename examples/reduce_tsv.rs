@@ -40,16 +40,13 @@ fn main() {
     let output_path = positional.get(1).copied();
 
     // --- keyword args --------------------------------------------------------
+    // A malformed value is an error, never a silent fall back to the default:
+    // this tool exists to reproduce embeddings, and a typo'd --seed that
+    // quietly becomes 42 reproduces the wrong one.
     let kw = parse_kw(&args[1..]);
-    let n_components: usize = kw
-        .get("n-components")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2);
-    let n_neighbors: usize = kw
-        .get("n-neighbors")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15);
-    let seed: u64 = kw.get("seed").and_then(|v| v.parse().ok()).unwrap_or(42);
+    let n_components: usize = parse_flag(&kw, "n-components", 2);
+    let n_neighbors: usize = parse_flag(&kw, "n-neighbors", 15);
+    let seed: u64 = parse_flag(&kw, "seed", 42);
     let metric: Metric = kw
         .get("metric")
         .map(|s| {
@@ -168,4 +165,22 @@ fn parse_kw(args: &[String]) -> std::collections::HashMap<String, String> {
         i += 1;
     }
     map
+}
+
+/// Parse a `--key <value>` flag as `T`, exiting on a malformed value.
+fn parse_flag<T: std::str::FromStr>(
+    kw: &std::collections::HashMap<String, String>,
+    key: &str,
+    default: T,
+) -> T
+where
+    T::Err: std::fmt::Display,
+{
+    match kw.get(key) {
+        None => default,
+        Some(v) => v.parse().unwrap_or_else(|e| {
+            eprintln!("--{key}: invalid value {v:?}: {e}");
+            std::process::exit(1);
+        }),
+    }
 }
