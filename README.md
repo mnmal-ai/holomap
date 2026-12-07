@@ -77,7 +77,7 @@ let embedding = Holomap::builder(42)   // the seed is a required argument
     .fit_transform(&data, n_features)?;
 ```
 
-## Status: v0.3.1 — shipped
+## Status: v0.4.0 — shipped
 
 | | Milestone | Exit test | |
 |---|---|---|---|
@@ -85,6 +85,8 @@ let embedding = Holomap::builder(42)   // the seed is a required argument
 | M2 | spectral (Lanczos) initialization | eigenvector parity vs scipy; deterministic double-run | ✅ |
 | M3 | seeded SGD + end-to-end `fit_transform` | trustworthiness vs `umap-learn` on blobs/swiss-roll; bit-identity CI gate | ✅ |
 | M4 | API polish, docs, crates.io publish | | ✅ |
+
+**v0.4.0** adds a precomputed-kNN entry point (#25). `exact_knn` returns holomap's own exact kNN, and `fit_transform_with_knn` embeds from a caller-supplied one, so one kNN can be shared by configs that differ only in `n_components` or `min_dist`, or can come from your own index past the exact ceiling. Supplied rows are validated (column 0 at distance 0, rows ascending, distinct in-range indices), and a bad row returns the new `HolomapError::InvalidKnn`: the breaking change behind the minor bump. `spread` and `min_dist` now reject ±∞ as well as NaN. **Embeddings from `fit_transform` are bit-identical to v0.3.1.**
 
 **v0.3.1** is an internal restructure of the kNN and fuzzy-simplicial-set passes — exact-kNN now computes each unordered pair's distance once and feeds both endpoints, selects the k nearest by quickselect before sorting only those k, and keeps a bounded top-k per row (O(n·k) memory, no N×N matrix); the fuzzy pass swaps a per-row search for a merge-style lookup. **Embeddings are bit-identical to v0.3.0** — the parity and determinism suites (fixture blobs/cosine/duplicates against umap-learn 0.5.12, the f32/f64 regression fixtures, and the 64-config proptest) all pass unchanged. The change is a real but small constant-factor win: measured **2–6% faster per change at n=3000–8000** (the PR #21/#22 same-machine A/Bs), and within noise on the shipped 1000×50-d bench (~4.6 s across 3 runs vs the pre-optimization tree's ~4.7–5.15 s on the same host, overlapping). It is **not** a large speed-up: SGD, not kNN, dominates wall time at 50-d, so the end-to-end gain stays single-digit percent. Do not quote it as a headline performance release.
 
