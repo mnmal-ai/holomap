@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { ClustererError, WASM_MAX_ROWS, WasmClusterer } from '../src/index.js';
 
@@ -62,5 +63,21 @@ describe('WasmClusterer', () => {
     await expect(
       new WasmClusterer().cluster(tooFew, { ...PARAMS, minClusterSize: 5 })
     ).rejects.toThrow(/too few rows/);
+  });
+});
+
+
+// The seed tests above go through validateClusterInput, which rejects the
+// same seeds in TS before the wasm binding is ever reached — deleting the
+// Rust-side guard in wasm.rs would fail nothing. These call the raw binding
+// directly so the guard itself is under test. The glue is required eagerly
+// here (same createRequire shape as wasm-lazy-load.test.ts); vitest isolates
+// test files, so this cannot disturb that suite's lazy-load assertions.
+describe('raw wasm binding seed guard', () => {
+  const require = createRequire(import.meta.url);
+  const { reduce_and_cluster } = require('../wasm/holomap_clusterer.js');
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53])('rejects seed %p', (seed) => {
+    expect(() => reduce_and_cluster(new Float32Array(8), 2, 0, 2, 2, seed)).toThrow(/seed must be/);
   });
 });

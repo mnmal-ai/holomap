@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { type ClusterParams, type ClusterResult, ClustererError, type Clusterer, type ProtocolResponse } from './types.js';
+import { type ClusterParams, type ClusterResult, ClustererError, type Clusterer, type ProtocolResponse, PROTOCOL_VERSION } from './types.js';
 import { validateClusterInput } from './validation.js';
 
 export class SubprocessClusterer implements Clusterer {
@@ -22,7 +22,7 @@ export class SubprocessClusterer implements Clusterer {
     validateClusterInput(vectors, params);
 
     const request = JSON.stringify({
-      protocol_version: 1,
+      protocol_version: PROTOCOL_VERSION,
       vectors: vectors.map((v) => [...v]),
       params: {
         n_components: params.nComponents,

@@ -6,6 +6,16 @@ export interface ClusterParams {
   seed: number;
 }
 
+/**
+ * Wire-format version, sent on every request. Must equal
+ * `PROTOCOL_VERSION` in `crates/holomap-clusterer/src/protocol.rs`; the
+ * child refuses any other value. Kept in sync by hand (npm cannot import
+ * from the Rust crate) — `test/subprocess-clusterer.test.ts` fails on drift
+ * in either direction: a mismatched version makes the child answer with an
+ * "unsupported protocol_version" error.
+ */
+export const PROTOCOL_VERSION = 1;
+
 export interface ClusterResult {
   /** Label per input vector; -1 = noise (HDBSCAN convention). */
   assignments: readonly number[];

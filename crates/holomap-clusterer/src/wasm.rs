@@ -54,6 +54,17 @@ mod bindings {
                 vectors.len()
             )));
         }
+        // Mirrors npm/src/validation.ts: the f64→u64 cast saturates or wraps
+        // silently (a negative JS seed would become a real, different seed),
+        // and determinism is the product — reject rather than coerce. The npm
+        // surface checks the same bounds in TS; this guard covers direct
+        // callers of the wasm module.
+        if !seed.is_finite() || seed != seed.trunc() || seed < 0.0 || seed > 9_007_199_254_740_991.0
+        {
+            return Err(JsError::new(&format!(
+                "seed must be a non-negative integer <= 2^53-1, got {seed}"
+            )));
+        }
         let n_rows = vectors.len() / n_features;
         if n_rows > MAX_ROWS {
             return Err(JsError::new(&format!(
