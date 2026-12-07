@@ -64,6 +64,12 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
         na += x * x;
         nb += y * y;
     }
+    // a zero vector has no direction: without this the 0/0 below is NaN,
+    // which the clamp turns into distance 0 from every point. umap-learn
+    // returns 1 when exactly one side is zero and 0 when both are
+    if na == 0.0 || nb == 0.0 {
+        return if na == nb { 0.0 } else { 1.0 };
+    }
     // clamp: cosine distance is mathematically >= 0, but near-parallel
     // vectors can round to -ULP; scikit-learn clips identically
     (1.0 - dot / (na.sqrt() * nb.sqrt())).max(0.0) as f32
@@ -72,6 +78,14 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cosine_treats_a_zero_vector_as_orthogonal() {
+        // umap-learn: 1.0 when exactly one side is zero, 0.0 when both are
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 2.0]), 1.0);
+        assert_eq!(cosine(&[1.0, 2.0], &[0.0, 0.0]), 1.0);
+        assert_eq!(cosine(&[0.0, 0.0], &[0.0, 0.0]), 0.0);
+    }
 
     #[test]
     fn metric_parses_from_str_case_insensitive() {
