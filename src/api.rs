@@ -123,11 +123,15 @@ impl Holomap {
         if self.n_neighbors < 2 {
             return Err(HolomapError::InvalidParameter("n_neighbors must be >= 2"));
         }
-        if self.spread.is_nan() || self.spread <= 0.0 {
-            return Err(HolomapError::InvalidParameter("spread must be > 0"));
+        if !self.spread.is_finite() || self.spread <= 0.0 {
+            return Err(HolomapError::InvalidParameter(
+                "spread must be finite and > 0",
+            ));
         }
-        if self.min_dist.is_nan() || self.min_dist < 0.0 {
-            return Err(HolomapError::InvalidParameter("min_dist must be >= 0"));
+        if !self.min_dist.is_finite() || self.min_dist < 0.0 {
+            return Err(HolomapError::InvalidParameter(
+                "min_dist must be finite and >= 0",
+            ));
         }
         if self.n_epochs == Some(0) {
             return Err(HolomapError::InvalidParameter("n_epochs must be >= 1"));
@@ -409,5 +413,27 @@ mod tests {
             Holomap::builder(1).n_neighbors(5).fit_transform(&data, 5),
             Err(HolomapError::NonFiniteInput { index: 0 })
         );
+    }
+
+    /// +∞ slips past the NaN check but is not a meaningful parameter value —
+    /// reject it up front like every other invalid value, rather than running
+    /// the full pipeline on a degenerate curve fit. (−∞ already failed the
+    /// `<= 0` / `< 0` bounds before the `is_finite` change, so it is not
+    /// covered here; only +∞ exercises the new check.)
+    #[test]
+    fn rejects_infinite_params() {
+        let data = blobs();
+        assert!(matches!(
+            Holomap::builder(1)
+                .spread(f32::INFINITY)
+                .fit_transform(&data, 5),
+            Err(HolomapError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            Holomap::builder(1)
+                .min_dist(f32::INFINITY)
+                .fit_transform(&data, 5),
+            Err(HolomapError::InvalidParameter(_))
+        ));
     }
 }

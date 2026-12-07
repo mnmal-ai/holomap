@@ -92,6 +92,22 @@ pub fn run_pipeline(req: &Request) -> Response {
     if dim == 0 {
         return error_response("zero-dimensional vectors".to_string());
     }
+    // Holomap's own reduction rejects non-finite input up front, but the
+    // n_components == 0 path feeds vectors straight to HDBSCAN, which
+    // panics on a NaN ("Invalid float", hdbscan-0.12 core_distances/serial.rs).
+    // A panic here breaks the per-line server contract (wasm turns it into an
+    // opaque trap; the subprocess dies with exit 101), so reject in band like
+    // every other failure.
+    if let Some((row, col)) = req
+        .vectors
+        .iter()
+        .enumerate()
+        .find_map(|(i, v)| v.iter().position(|x| !x.is_finite()).map(|j| (i, j)))
+    {
+        return error_response(format!(
+            "input contains a non-finite value at row {row}, column {col}"
+        ));
+    }
 
     // Step 1 — L2-normalise. hdbscan's API takes &[Vec<T>], so the two
     // paths differ in representation:

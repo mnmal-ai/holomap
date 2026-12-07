@@ -153,3 +153,31 @@ fn flatten_rejects_ragged_input() {
     let flat = vec![1.0f32, 2.0, 3.0, 4.0, 5.0];
     assert!(std::panic::catch_unwind(|| holomap_clusterer::wasm::reshape(&flat, 3)).is_err());
 }
+
+#[test]
+fn pipeline_rejects_non_finite_input_without_panicking() {
+    // The n_components == 0 path feeds vectors straight to HDBSCAN, which
+    // panics on NaN; run_pipeline must reject it in band instead.
+    for n_components in [0, 2] {
+        let req = Request {
+            protocol_version: PROTOCOL_VERSION,
+            vectors: vec![
+                vec![f32::NAN, 0.0],
+                vec![1.0, 0.0],
+                vec![0.0, 1.0],
+                vec![1.0, 1.0],
+                vec![0.5, 0.5],
+            ],
+            params: Params {
+                n_components,
+                n_neighbors: 2,
+                min_cluster_size: 2,
+                seed: 1,
+            },
+        };
+        let resp = holomap_clusterer::pipeline::run_pipeline(&req);
+        assert!(resp.error.is_some(), "n_components={n_components}");
+        assert!(resp.assignments.is_empty());
+        assert!(resp.error.unwrap().contains("non-finite"));
+    }
+}
