@@ -7,14 +7,14 @@
 
 use crate::curve::find_ab_params;
 use crate::fuzzy::fuzzy_simplicial_set;
-use crate::knn::exact_knn;
+use crate::knn::{self, Knn};
 use crate::metric::Metric;
 use crate::rng::SeededRng;
 use crate::sgd::{default_n_epochs, optimize_embedding, schedule_edges};
 use crate::smooth_knn::smooth_knn;
 use crate::spectral::{Init, initial_embedding};
 
-/// Everything [`Holomap::fit_transform`] can reject.
+/// Everything [`Holomap::fit_transform`] and its variants can reject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HolomapError {
     /// `data` is empty or its length is not a multiple of `n_features`.
@@ -41,6 +41,14 @@ pub enum HolomapError {
         /// Flat index into `data` of the first offending value.
         index: usize,
     },
+    /// A kNN passed to [`Holomap::fit_transform_with_knn`] breaks a rule
+    /// the later stages rely on (named in `reason`).
+    InvalidKnn {
+        /// The point whose neighbour row is invalid.
+        row: usize,
+        /// The rule it broke.
+        reason: &'static str,
+    },
 }
 
 impl std::fmt::Display for HolomapError {
@@ -58,6 +66,7 @@ impl std::fmt::Display for HolomapError {
             Self::NonFiniteInput { index } => {
                 write!(f, "data contains a non-finite value at index {index}")
             }
+            Self::InvalidKnn { row, reason } => write!(f, "invalid kNN at row {row}: {reason}"),
         }
     }
 }
@@ -110,7 +119,57 @@ impl Holomap {
     /// `n_components` dimensions. Same input + same params + same seed →
     /// bit-identical output.
     pub fn fit_transform(&self, data: &[f32], n_features: usize) -> Result<Vec<f32>, HolomapError> {
-        // --- validation -----------------------------------------------------
+        let (indices, dists) = self.exact_knn(data, n_features)?;
+        let k = self.n_neighbors;
+        Ok(self.embed(data, n_features, &Knn { k, indices, dists }))
+    }
+
+    /// holomap's own exact kNN of `data` under this config's `n_neighbors`
+    /// and `metric`: `(indices, distances)`, each row-major
+    /// `n × n_neighbors`. Compute it once and pass it to
+    /// [`Holomap::fit_transform_with_knn`] on every config that shares
+    /// `n_neighbors` and `metric`; each result is bit-identical to that
+    /// config's [`Holomap::fit_transform`].
+    pub fn exact_knn(
+        &self,
+        data: &[f32],
+        n_features: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), HolomapError> {
+        self.validate(data, n_features)?;
+        let Knn { indices, dists, .. } =
+            knn::exact_knn(data, n_features, self.n_neighbors, self.metric);
+        Ok((indices, dists))
+    }
+
+    /// [`Holomap::fit_transform`] with a caller-supplied kNN in place of the
+    /// built-in exact one: same data + same kNN + same params + same seed →
+    /// bit-identical output. The output is only as reproducible as the kNN.
+    ///
+    /// `knn_indices` and `knn_dists` are row-major `n × n_neighbors`. Each
+    /// row must hold distinct indices below `n` and finite, non-negative
+    /// distances in ascending order, with column 0 at exactly `0.0`: the
+    /// point itself, or an exact duplicate of it. Calibration skips column 0
+    /// as the self slot, so a row that leaves the point out would silently
+    /// lose its nearest real neighbour; it is rejected instead.
+    pub fn fit_transform_with_knn(
+        &self,
+        data: &[f32],
+        n_features: usize,
+        knn_indices: &[u32],
+        knn_dists: &[f32],
+    ) -> Result<Vec<f32>, HolomapError> {
+        self.validate(data, n_features)?;
+        let (n, k) = (data.len() / n_features, self.n_neighbors);
+        validate_knn(n, k, knn_indices, knn_dists)?;
+        let knn = Knn {
+            k,
+            indices: knn_indices.to_vec(),
+            dists: knn_dists.to_vec(),
+        };
+        Ok(self.embed(data, n_features, &knn))
+    }
+
+    fn validate(&self, data: &[f32], n_features: usize) -> Result<(), HolomapError> {
         if n_features == 0 || data.is_empty() || !data.len().is_multiple_of(n_features) {
             return Err(HolomapError::BadShape {
                 len: data.len(),
@@ -146,11 +205,14 @@ impl Holomap {
         if let Some(index) = data.iter().position(|x| !x.is_finite()) {
             return Err(HolomapError::NonFiniteInput { index });
         }
+        Ok(())
+    }
 
-        // --- the pipeline; RNG draw order is fixed: init noise, then SGD ----
-        let knn = exact_knn(data, n_features, self.n_neighbors, self.metric);
+    /// Everything after the kNN. RNG draw order is fixed: init noise, then SGD.
+    fn embed(&self, data: &[f32], n_features: usize, knn: &Knn) -> Vec<f32> {
+        let n = data.len() / n_features;
         let calib = smooth_knn(&knn.dists, self.n_neighbors);
-        let graph = fuzzy_simplicial_set(&knn, &calib);
+        let graph = fuzzy_simplicial_set(knn, &calib);
 
         let n_epochs = self.n_epochs.unwrap_or_else(|| default_n_epochs(n));
         let mut rng = SeededRng::new(self.seed);
@@ -175,7 +237,7 @@ impl Holomap {
             b,
             &mut rng,
         );
-        Ok(embedding)
+        embedding
     }
 
     /// [`ndarray`] front door: embed an `n × n_features` view into an
@@ -194,6 +256,44 @@ impl Holomap {
         // never panics: fit_transform returns exactly n * n_components
         Ok(ndarray::Array2::from_shape_vec((n, self.n_components), embedding).unwrap())
     }
+}
+
+/// Checks a caller-supplied kNN against what `smooth_knn` and the fuzzy
+/// graph assume of holomap's own: column 0 is the zero-distance self slot,
+/// rows ascend, and each (point, neighbour) edge appears once.
+fn validate_knn(n: usize, k: usize, indices: &[u32], dists: &[f32]) -> Result<(), HolomapError> {
+    if indices.len() != n * k || dists.len() != n * k {
+        return Err(HolomapError::InvalidParameter(
+            "knn_indices and knn_dists must each hold n * n_neighbors entries",
+        ));
+    }
+    let mut sorted = Vec::with_capacity(k);
+    for (row, (idx, d)) in indices
+        .chunks_exact(k)
+        .zip(dists.chunks_exact(k))
+        .enumerate()
+    {
+        let reason = if d[0] != 0.0 {
+            "column 0 distance must be exactly 0.0 (the point itself or an exact duplicate)"
+        } else if d.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            "distances must be finite and >= 0"
+        } else if d.windows(2).any(|w| w[1] < w[0]) {
+            "distances must be sorted ascending"
+        } else if idx.iter().any(|&j| j as usize >= n) {
+            "neighbour index out of range"
+        } else {
+            sorted.clear();
+            sorted.extend_from_slice(idx);
+            sorted.sort_unstable();
+            if sorted.windows(2).any(|w| w[0] == w[1]) {
+                "neighbour indices must be unique within a row"
+            } else {
+                continue;
+            }
+        };
+        return Err(HolomapError::InvalidKnn { row, reason });
+    }
+    Ok(())
 }
 
 impl HolomapBuilder {
@@ -241,6 +341,27 @@ impl HolomapBuilder {
     /// Convenience: build and fit in one chain.
     pub fn fit_transform(self, data: &[f32], n_features: usize) -> Result<Vec<f32>, HolomapError> {
         self.inner.fit_transform(data, n_features)
+    }
+
+    /// Convenience: build and compute [`Holomap::exact_knn`] in one chain.
+    pub fn exact_knn(
+        self,
+        data: &[f32],
+        n_features: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), HolomapError> {
+        self.inner.exact_knn(data, n_features)
+    }
+
+    /// Convenience: build and fit with a precomputed kNN in one chain.
+    pub fn fit_transform_with_knn(
+        self,
+        data: &[f32],
+        n_features: usize,
+        knn_indices: &[u32],
+        knn_dists: &[f32],
+    ) -> Result<Vec<f32>, HolomapError> {
+        self.inner
+            .fit_transform_with_knn(data, n_features, knn_indices, knn_dists)
     }
 
     /// Convenience: build and fit an [`ndarray`] view in one chain.
@@ -433,6 +554,64 @@ mod tests {
             Holomap::builder(1)
                 .min_dist(f32::INFINITY)
                 .fit_transform(&data, 5),
+            Err(HolomapError::InvalidParameter(_))
+        ));
+    }
+
+    /// The reuse path from issue #25: one exact kNN shared by two configs
+    /// that differ only in `n_components` / `min_dist` gives each the same
+    /// bits as its own `fit_transform`. Point 36 duplicates point 0, so its
+    /// row starts with index 0, not itself: validation must accept that.
+    #[test]
+    fn fit_transform_with_knn_matches_fit_transform() {
+        let mut data = blobs();
+        data.extend_from_within(0..5);
+        let base = Holomap::builder(42).n_neighbors(5);
+        let (indices, dists) = base.clone().exact_knn(&data, 5).unwrap();
+        assert_eq!((indices[36 * 5], dists[36 * 5]), (0, 0.0));
+        for (n_components, min_dist) in [(2, 0.1), (3, 0.0)] {
+            let h = base
+                .clone()
+                .n_components(n_components)
+                .min_dist(min_dist)
+                .build();
+            assert_eq!(
+                h.fit_transform_with_knn(&data, 5, &indices, &dists)
+                    .unwrap(),
+                h.fit_transform(&data, 5).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn fit_transform_with_knn_rejects_bad_rows() {
+        let data = blobs();
+        let h = Holomap::builder(42).n_neighbors(5).build();
+        let (indices, dists) = h.exact_knn(&data, 5).unwrap();
+        let at = 3 * 5; // row 3
+        type Edit = fn(&mut [u32], &mut [f32], usize);
+        let cases: [(&str, Edit); 7] = [
+            ("column 0", |_, d, at| d[at] = 0.5),
+            ("finite", |_, d, at| d[at + 2] = f32::NAN),
+            ("finite", |_, d, at| d[at + 4] = f32::INFINITY),
+            ("finite", |_, d, at| d[at + 1] = -1.0),
+            ("sorted", |_, d, at| d[at + 1] = d[at + 4] + 1.0),
+            ("out of range", |i, _, at| i[at + 1] = 36),
+            ("unique", |i, _, at| i[at + 2] = i[at + 1]),
+        ];
+        for (want, edit) in cases {
+            let (mut i, mut d) = (indices.clone(), dists.clone());
+            edit(&mut i, &mut d, at);
+            match h.fit_transform_with_knn(&data, 5, &i, &d) {
+                Err(HolomapError::InvalidKnn { row: 3, reason }) => {
+                    assert!(reason.contains(want), "{want}: got {reason}")
+                }
+                other => panic!("{want}: expected InvalidKnn at row 3, got {other:?}"),
+            }
+        }
+        let short = indices.len() - 5;
+        assert!(matches!(
+            h.fit_transform_with_knn(&data, 5, &indices[..short], &dists[..short]),
             Err(HolomapError::InvalidParameter(_))
         ));
     }

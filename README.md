@@ -50,7 +50,7 @@ The result is checked, not asserted: CI runs `fit_transform` twice and compares 
 
 ### The honest envelope
 
-The trade for exactness is scale: brute-force kNN is O(N²·d), so the honest ceiling is **≤ ~50k points**. Same-platform output is byte-identical; cross-platform it's *structurally* identical — and in practice the staged intermediates match the `umap-learn`/`scipy` references to within 1e-5 on Linux, macOS, and Windows alike (the parity suite runs on all three). Seeded approximate-NN for larger N is a future direction, not a v1 promise.
+The trade for exactness is scale: brute-force kNN is O(N²·d), so the honest ceiling is **≤ ~50k points**. Same-platform output is byte-identical; cross-platform it's *structurally* identical — and in practice the staged intermediates match the `umap-learn`/`scipy` references to within 1e-5 on Linux, macOS, and Windows alike (the parity suite runs on all three). Past that ceiling, or to share one kNN across several reductions, pass neighbours to `fit_transform_with_knn`, either holomap's own from `exact_knn` or your own index's. The contract then covers everything after the kNN: same data + same kNN + same params + same seed → bit-identical, so the output is only as reproducible as the kNN you pass.
 
 > **Same-CPU-family caveat, and how it was closed (v0.3.0).** Between 0.2.0 and 0.3.0, two `x86_64-unknown-linux-gnu` machines running the same binary from the same `Cargo.lock` and toolchain could produce different embeddings if their CPU features differed — measured between an Ivy Bridge host (no AVX2/FMA) and a Skylake one (both), reproducibly, and visible downstream as up to 1 cluster and 1.4 points of noise on a 723-row corpus.
 >
@@ -100,6 +100,7 @@ umap-learn's 0.955; swiss roll 0.991 vs 0.990. Wall-clock at 1k×50-d points:
 
 - `fit_transform` via a builder: `n_components`, `n_neighbors`, `min_dist`, `spread`, `metric` (euclidean | cosine), `n_epochs`, `init` (spectral | random), `seed` (required)
 - Exact brute-force kNN — deterministic by construction; honest envelope is ≤ ~50k points
+- `exact_knn` + `fit_transform_with_knn`: compute the kNN once and reuse it across configs that share `n_neighbors` and `metric`, or bring your own (validated: column 0 at distance 0, rows ascending, distinct in-range indices)
 - Serial seeded SGD (single PCG64 stream — *all* pipeline randomness lives in one place)
 - Dependencies: `rand` + `rand_pcg`, `nalgebra` (pure-Rust eigensolves for the spectral init; Lanczos itself is in-crate), `libm` (host-invariant transcendentals — see `src/fmath.rs`). No BLAS, no LAPACK, no C.
 - Optional features: `serde` (serialize the config, seed included — a stored config replays bit-identically); `ndarray` (`fit_transform_array` taking `ArrayView2<f32>` → `Array2<f32>`).
