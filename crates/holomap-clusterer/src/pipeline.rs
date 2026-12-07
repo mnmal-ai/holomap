@@ -132,15 +132,19 @@ pub fn run_pipeline(req: &Request) -> Response {
     }
     // The norm is accumulated in f32 (changing that would move results, see
     // the stability note), so large finite values overflow it to infinity and
-    // the row would silently normalise to all zeros.
-    if let Some(row) = req
-        .vectors
-        .iter()
-        .position(|v| v.iter().map(|x| x * x).sum::<f32>().is_infinite())
-    {
-        return error_response(format!(
-            "row {row} is too large to normalise: its squared norm overflows f32"
-        ));
+    // the row would silently normalise to all zeros. Tiny non-zero values
+    // underflow it to 0 instead, and the row would be passed through
+    // un-normalised as if it were a zero vector. A true zero row is allowed.
+    for (row, v) in req.vectors.iter().enumerate() {
+        let sq: f32 = v.iter().map(|x| x * x).sum();
+        let problem = if sq.is_infinite() {
+            "large to normalise: its squared norm overflows f32"
+        } else if sq == 0.0 && v.iter().any(|&x| x != 0.0) {
+            "small to normalise: its squared norm underflows f32"
+        } else {
+            continue;
+        };
+        return error_response(format!("row {row} is too {problem}"));
     }
 
     // Step 1 — L2-normalise. hdbscan's API takes &[Vec<T>], so the two
