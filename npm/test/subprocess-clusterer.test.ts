@@ -97,7 +97,8 @@ describe('SubprocessClusterer', () => {
     const clusterer = new SubprocessClusterer([
       process.execPath,
       '-e',
-      `process.stdin.resume(); process.stdin.on("end", () => console.log(${JSON.stringify(line)}));`
+      'process.stdin.resume(); process.stdin.on("end", () => console.log(process.argv[1]));',
+      line
     ]);
     await expect(
       clusterer.cluster(blobs(), { nComponents: 0, nNeighbors: 15, minClusterSize: 5, seed: 42 })
