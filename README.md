@@ -77,7 +77,7 @@ let embedding = Holomap::builder(42)   // the seed is a required argument
     .fit_transform(&data, n_features)?;
 ```
 
-## Status: v0.4.0 — shipped
+## Status: v0.4.1 — shipped
 
 | | Milestone | Exit test | |
 |---|---|---|---|
@@ -85,6 +85,8 @@ let embedding = Holomap::builder(42)   // the seed is a required argument
 | M2 | spectral (Lanczos) initialization | eigenvector parity vs scipy; deterministic double-run | ✅ |
 | M3 | seeded SGD + end-to-end `fit_transform` | trustworthiness vs `umap-learn` on blobs/swiss-roll; bit-identity CI gate | ✅ |
 | M4 | API polish, docs, crates.io publish | | ✅ |
+
+**v0.4.1** fixes cosine distance to an all-zero row (#30). The `0/0` was NaN and the non-negative clamp turned it into distance 0, so one zero row became the nearest neighbour of every point and distorted the whole embedding. It is now 1 when exactly one side is zero and 0 when both are, as in `umap-learn`. **Embeddings of input with no all-zero row are bit-identical to v0.4.0.**
 
 **v0.4.0** adds a precomputed-kNN entry point (#25). `exact_knn` returns holomap's own exact kNN, and `fit_transform_with_knn` embeds from a caller-supplied one, so one kNN can be shared by configs that differ only in `n_components` or `min_dist`, or can come from your own index past the exact ceiling. Supplied rows are validated (column 0 at distance 0, rows ascending, distinct in-range indices), and a bad row returns the new `HolomapError::InvalidKnn`: the breaking change behind the minor bump. `spread` and `min_dist` now reject ±∞ as well as NaN. **Embeddings from `fit_transform` are bit-identical to v0.3.1.**
 
