@@ -92,7 +92,7 @@ jobs:
 
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v5.0.0
         with:
-          node-version: 22
+          node-version: 26.15.0
 
       # Green-gate before anything irreversible. A publish cannot be undone —
       # npmjs never lets a version number be reused, even after unpublish — so
@@ -183,11 +183,11 @@ jobs:
           name: npm-packages
           path: ${{ runner.temp }}/pkg
 
-      # npm >= 11.5.1 does the OIDC exchange itself; Node 22 is above the
+      # npm >= 11.5.1 does the OIDC exchange itself; Node 26.15.0 is above the
       # 22.14.0 trusted publishing needs.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v5.0.0
         with:
-          node-version: 22
+          node-version: 26.15.0
           package-manager-cache: false
 
       # Idempotent: a version already on npmjs is skipped, so a re-run after a
